@@ -9,6 +9,8 @@ const edited=new Set();
 const versions=new Map();
 const failed=new Set();
 const saved={};
+const revisions=new Map();
+const revision=key=>revisions.get(key)||0;
 let saveQueue=Promise.resolve();
 const status=document.getElementById('save-state');
 const normalize=(value,defaults)=>{const out={...defaults};if(value&&typeof value==='object')for(const id of ids)if(typeof value[id]==='boolean')out[id]=value[id];return out;};
@@ -18,9 +20,10 @@ function renderGroup(group,key){
 }
 async function load(){
  try{
+  const siteRevision=revision(SITE_KEY),surroundRevision=revision(SURROUND_KEY);
   const stored=await Promise.resolve(api.storage.local.get([SITE_KEY,SURROUND_KEY]));
-  saved[SITE_KEY]=normalize(stored?.[SITE_KEY],SITE_DEFAULTS);
-  saved[SURROUND_KEY]=normalize(stored?.[SURROUND_KEY],SURROUND_DEFAULTS);
+  if(revision(SITE_KEY)===siteRevision)saved[SITE_KEY]=normalize(stored?.[SITE_KEY],SITE_DEFAULTS);
+  if(revision(SURROUND_KEY)===surroundRevision)saved[SURROUND_KEY]=normalize(stored?.[SURROUND_KEY],SURROUND_DEFAULTS);
   renderGroup('site',SITE_KEY);renderGroup('surround',SURROUND_KEY);
   setStatus(edited.size?'Saving…':'Saved');return true;
  }catch(e){setStatus(`Could not load settings: ${e?.message||e}`,true);return false;}
@@ -34,11 +37,13 @@ async function save(el,checked,version){
  try{
   // Merge just this edit into the latest committed group, not an optimistic
   // snapshot of the form. The other group may have changed in the popup.
+  const readRevision=revision(key);
   const current=await Promise.resolve(api.storage.local.get(key));
-  saved[key]=normalize(current?.[key],defaults);
+  if(revision(key)===readRevision)saved[key]=normalize(current?.[key],defaults);
   const next={...saved[key],[id]:checked};
+  const writeRevision=revision(key);
   await Promise.resolve(api.storage.local.set({[key]:next}));
-  saved[key]=next;
+  if(revision(key)===writeRevision)saved[key]=next;
   if(versions.get(el.id)===version){edited.delete(el.id);failed.delete(el.id);}
   renderGroup(group,key);
   setStatus(edited.size?'Saving…':failed.size?'Could not save some settings. Retry the reverted controls.':'Saved',!edited.size&&failed.size>0);
@@ -53,6 +58,15 @@ for(const el of document.querySelectorAll('[data-site],[data-surround]'))el.addE
  versions.set(el.id,version);edited.add(el.id);setStatus('Saving…');
  saveQueue=saveQueue.then(()=>save(el,checked,version));
  return saveQueue;
+});
+api.storage.onChanged?.addListener((changes,area)=>{
+ if(area!=='local')return;
+ for(const [key,group,defaults] of [[SITE_KEY,'site',SITE_DEFAULTS],[SURROUND_KEY,'surround',SURROUND_DEFAULTS]]){
+  if(!Object.hasOwn(changes,key))continue;
+  revisions.set(key,revision(key)+1);
+  saved[key]=normalize(changes[key].newValue,defaults);
+  renderGroup(group,key);
+ }
 });
 const initialized=load();
 })();
