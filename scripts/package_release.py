@@ -13,19 +13,35 @@ OUT=ROOT/'releases'/f'v{VERSION}'
 FIXED=(2020,1,1,0,0,0)
 EXCLUDED={'.git','bootstrap','bootstrap-v83','bootstrap-v84','bootstrap-v85','releases','dist','dist-manual','src','node_modules','.wxt','__pycache__','.pytest_cache'}
 
+verification_sources=[
+    (ROOT/'docs'/f'VERIFICATION-v{VERSION}.md',OUT/'VERIFICATION.md'),
+    (ROOT/'docs'/f'VERIFICATION-v{VERSION}.json',OUT/'VERIFICATION.json'),
+]
+# Verification is reviewed input, not a product of the portable build. Refuse
+# missing evidence before running the build or touching a previous package.
+for src,_ in verification_sources:
+    if not src.is_file(): raise FileNotFoundError(src)
+
 subprocess.run([sys.executable,str(ROOT/'scripts/build_portable.py')],check=True)
+
+userscripts=[
+    ROOT/'dist'/f'{site}-UltraWide-Deck-v{VERSION}.user.js'
+    for site in ('Tumblr','Patreon','X','TikTok')
+]
+# Validate all required build outputs before deleting a previous package.
+# An absent manual browser directory would otherwise produce an empty zip.
+for src in userscripts+[src for src,_ in verification_sources]:
+    if not src.is_file(): raise FileNotFoundError(src)
+for browser in ('chromium-mv3','firefox-mv3'):
+    manifest=ROOT/'dist-manual'/browser/'manifest.json'
+    if not manifest.is_file(): raise FileNotFoundError(manifest)
+
 if OUT.exists(): shutil.rmtree(OUT)
 OUT.mkdir(parents=True)
 
-for site in ('Tumblr','Patreon','X','TikTok'):
-    src=ROOT/'dist'/f'{site}-UltraWide-Deck-v{VERSION}.user.js'
-    if not src.is_file(): raise FileNotFoundError(src)
+for src in userscripts:
     shutil.copy2(src,OUT/src.name)
-for src,dst in [
-    (ROOT/'docs'/f'VERIFICATION-v{VERSION}.md',OUT/'VERIFICATION.md'),
-    (ROOT/'docs'/f'VERIFICATION-v{VERSION}.json',OUT/'VERIFICATION.json'),
-]:
-    if not src.is_file(): raise FileNotFoundError(src)
+for src,dst in verification_sources:
     shutil.copy2(src,dst)
 
 def add_file(z:zipfile.ZipFile,path:Path,arcname:Path|str):
