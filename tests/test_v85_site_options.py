@@ -74,7 +74,35 @@ def main():
             assert all(not page.locator(f'#surround-{sid}').is_checked() for page in (options,peer) for sid in ids)
             assert options.evaluate("window.__udOptionsFixture")=='original'
             assert peer.evaluate("window.__udOptionsFixture")=='peer'
+            # Reverse direction: an already-open popup must observe an options
+            # edit, and its next different-site save cannot overwrite that edit.
+            options.locator('#site-patreon').uncheck()
+            options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            popup.wait_for_function("!document.getElementById('site-patreon').checked",timeout=5000)
+            popup.locator('#site-x').uncheck()
+            for page in (options,peer):
+                page.wait_for_function("!document.getElementById('site-patreon').checked && !document.getElementById('site-x').checked",timeout=5000)
+            expected={'tumblr':True,'patreon':False,'x':False,'tiktok':True}
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSites')).ultradeckSites")==expected
+            # The same ID follows later committed edits after earlier writes
+            # have settled; no reload or simultaneous-write atomic claim.
+            peer.locator('#site-x').check()
+            peer.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            popup.wait_for_function("document.getElementById('site-x').checked",timeout=5000)
+            popup.locator('#site-x').uncheck()
+            options.wait_for_function("!document.getElementById('site-x').checked",timeout=5000)
+            popup.locator('#site-x').check()
+            options.wait_for_function("document.getElementById('site-x').checked",timeout=5000)
+            options.locator('#site-patreon').check()
+            options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            popup.wait_for_function("document.getElementById('site-patreon').checked",timeout=5000)
+            for page in (options,peer,popup):
+                page.wait_for_function("[...document.querySelectorAll('[data-site]')].every(el=>el.checked)",timeout=5000)
+            assert all(page.locator(f'#site-{sid}').is_checked() for page in (options,peer,popup) for sid in ids)
+            assert options.evaluate("window.__udOptionsFixture")=='original'
+            assert peer.evaluate("window.__udOptionsFixture")=='peer'
             print('PASS actual packaged cross-window options and popup storage synchronization without reload')
+            print('PASS actual packaged popup receives options edits and preserves unrelated committed site settings')
             popup.close()
             peer.close()
             for sid in ids: options.locator(f'#site-{sid}').uncheck()
