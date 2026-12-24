@@ -19,6 +19,7 @@ class ReleasePreflightTests(unittest.TestCase):
         self.script = self.root / 'scripts/package_release.py'
         self.script.parent.mkdir()
         shutil.copy2(SCRIPT, self.script)
+        shutil.copy2(SCRIPT.with_name('source_archive.py'), self.script.with_name('source_archive.py'))
         (self.root / 'package.json').write_text(json.dumps({'version': VERSION}), encoding='utf-8')
         self.docs = self.root / 'docs'
         self.docs.mkdir()
@@ -29,6 +30,9 @@ class ReleasePreflightTests(unittest.TestCase):
             'from pathlib import Path\n'
             "Path(__file__).resolve().parents[1].joinpath('build-called').write_text('fixture')\n",
             encoding='utf-8')
+        (self.root / '.ultradeck-source-manifest.json').write_text(json.dumps({'schema': 1, 'files': [
+            'package.json', 'scripts/build_portable.py', 'scripts/package_release.py', 'scripts/source_archive.py',
+        ]}), encoding='utf-8')
         self.out = self.root / 'releases' / f'v{VERSION}'
         self.out.mkdir(parents=True)
         self.old_package = self.out / 'previous-package'

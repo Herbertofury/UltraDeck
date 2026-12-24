@@ -6,12 +6,12 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from source_archive import source_names, validate_source_paths, write_source_zip
 
 ROOT=Path(__file__).resolve().parents[1]
 VERSION=json.loads((ROOT/'package.json').read_text(encoding='utf-8'))['version']
 OUT=ROOT/'releases'/f'v{VERSION}'
 FIXED=(2020,1,1,0,0,0)
-EXCLUDED={'.git','bootstrap','bootstrap-v83','bootstrap-v84','bootstrap-v85','releases','dist','dist-manual','src','node_modules','.wxt','__pycache__','.pytest_cache'}
 
 verification_sources=[
     (ROOT/'docs'/f'VERIFICATION-v{VERSION}.md',OUT/'VERIFICATION.md'),
@@ -21,6 +21,7 @@ verification_sources=[
 # missing evidence before running the build or touching a previous package.
 for src,_ in verification_sources:
     if not src.is_file(): raise FileNotFoundError(src)
+source_files=source_names(ROOT)
 
 subprocess.run([sys.executable,str(ROOT/'scripts/build_portable.py')],check=True)
 
@@ -36,6 +37,7 @@ for browser in ('chromium-mv3','firefox-mv3'):
     manifest=ROOT/'dist-manual'/browser/'manifest.json'
     if not manifest.is_file(): raise FileNotFoundError(manifest)
 
+validate_source_paths(ROOT,source_files)
 if OUT.exists(): shutil.rmtree(OUT)
 OUT.mkdir(parents=True)
 
@@ -58,12 +60,7 @@ def zip_tree(src:Path,out:Path):
 zip_tree(ROOT/'dist-manual'/'chromium-mv3',OUT/f'UltraDeck-Extension-v{VERSION}-chromium-mv3.zip')
 zip_tree(ROOT/'dist-manual'/'firefox-mv3',OUT/f'UltraDeck-Extension-v{VERSION}-firefox-mv3.zip')
 source_zip=OUT/f'UltraDeck-Extension-v{VERSION}-source.zip'
-with zipfile.ZipFile(source_zip,'w') as z:
-    for path in sorted(ROOT.rglob('*')):
-        if not path.is_file(): continue
-        rel=path.relative_to(ROOT)
-        if any(part in EXCLUDED for part in rel.parts): continue
-        add_file(z,path,Path(f'UltraDeck-Extension-v{VERSION}')/rel)
+write_source_zip(ROOT,source_zip,f'UltraDeck-Extension-v{VERSION}',source_files,fixed=FIXED)
 
 def sha(path:Path):
     h=hashlib.sha256()
