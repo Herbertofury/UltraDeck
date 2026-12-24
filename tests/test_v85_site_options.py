@@ -11,10 +11,10 @@ subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',
 
 def page_html():
     posts=''.join(f'<div data-e2e="recommend-list-item-container" data-video-id="{9000000000000000000+i}"><a href="/@tester/video/{9000000000000000000+i}">Video</a><div class="xgplayer-container" id="xgwrapper-0-{9000000000000000000+i}"><video></video></div><section class="x-SectionActionBarContainer"><button data-e2e="like-icon">Like</button></section></div>' for i in range(1,7))
-    return f'<!doctype html><html><body><main data-e2e="recommend-list">{posts}</main></body></html>'.encode()
+    return f'<!doctype html><html><head><meta charset="utf-8"></head><body><main data-e2e="recommend-list">{posts}</main></body></html>'.encode('utf-8')
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        d=page_html();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d)
+        d=page_html();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d)
     def log_message(self,*a):pass
 
 def main():
@@ -28,6 +28,7 @@ def main():
             seed=ctx.new_page()
             with observe_loaded_extension(ctx,seed,EXT) as loaded_identity:
                 seed.goto(f'https://www.tiktok.com:{port}/foryou',wait_until='domcontentloaded',timeout=30000)
+                assert seed.evaluate('document.characterSet')=='UTF-8'
                 seed.wait_for_function(f"window.__UltraDeck?.version==='{VERSION}'",timeout=15000)
                 eid=loaded_identity()
             options=ctx.new_page();options.goto(f'chrome-extension://{eid}/options.html',wait_until='domcontentloaded',timeout=20000)
