@@ -36,6 +36,7 @@ jobs:
       - run: node --check dist-manual/chromium-mv3/site-loader.js
       - run: node --check dist-manual/chromium-mv3/bridge.js
       - run: node --check dist-manual/firefox-mv3/runtime-main.js
+      - run: python3 -B -m unittest discover -s tests -p test_loaded_extension_identity.py
       - run: python3 tests/test_site_regression_contract.py
       - run: python3 tests/test_surround_contract.py
       - run: python3 tests/verify_surround_browser.py
