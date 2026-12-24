@@ -1,6 +1,6 @@
 from __future__ import annotations
-import http.server,json,os,pathlib,socketserver,ssl,subprocess,tempfile,threading,sys
-from playwright.sync_api import sync_playwright
+import http.server,json,os,pathlib,re,socketserver,ssl,subprocess,tempfile,threading,sys
+from playwright.sync_api import expect, sync_playwright
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 from policy_isolated_browser import ensure_isolated_browser, diagnostics as browser_diagnostics
@@ -104,6 +104,60 @@ def main():
             print('PASS actual packaged cross-window options and popup storage synchronization without reload')
             print('PASS actual packaged popup receives options edits and preserves unrelated committed site settings')
             popup.close()
+            # Mount the actual packaged popup as an inactive extension tab in
+            # the *same window* as the isolated supported seed. The normal
+            # browser tabs query must still target the real synthetic seed,
+            # without replacing or faking the extension messaging API.
+            seed_info=options.evaluate("async url => (await chrome.tabs.query({})).find(t=>t.url===url)",seed.url)
+            assert seed_info and seed_info["id"] and seed_info["windowId"]
+            seed.bring_to_front()
+            with ctx.expect_page(timeout=15000) as new_popup:
+                created=options.evaluate("""async ({windowId,url}) =>
+                  await chrome.tabs.create({windowId,url,active:false})""",
+                  {"windowId":seed_info["windowId"],"url":f'chrome-extension://{eid}/popup.html'})
+            surround_popup=new_popup.value
+            surround_popup.wait_for_url(f'chrome-extension://{eid}/popup.html',timeout=15000)
+            assert created["windowId"]==seed_info["windowId"]
+            assert surround_popup.evaluate("() => chrome.runtime.id")==eid
+            expect(surround_popup.locator('#status')).to_have_text(re.compile(r'^Live'),timeout=10000)
+            assert surround_popup.evaluate("async () => (await chrome.tabs.query({active:true,currentWindow:true}))[0].id")==seed_info["id"]
+            assert surround_popup.locator('#surround').is_enabled()
+            assert not surround_popup.locator('#surround').is_checked()
+            # A DOM click in a background document uses the real packaged
+            # checkbox event and storage/bridge, without focusing it as a tab.
+            surround_popup.evaluate("document.getElementById('surround').click()")
+            expect(options.locator('#surround-tiktok')).to_be_checked(timeout=5000)
+            seed.wait_for_function("window.__UltraDeck.diagnostics().surroundMode===true",timeout=10000)
+            assert surround_popup.locator('#surround').is_checked()
+            assert surround_popup.evaluate("async () => (await chrome.tabs.query({active:true,currentWindow:true}))[0].id")==seed_info["id"]
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites.tiktok") is True
+            # An unrelated options edit cannot be overwritten by the popup.
+            options.evaluate("document.getElementById('surround-tumblr').click()")
+            expect(options.locator('#save-state')).to_have_text('Saved',timeout=5000)
+            surround_popup.evaluate("document.getElementById('surround').click()")
+            expect(options.locator('#surround-tiktok')).not_to_be_checked(timeout=5000)
+            expect(options.locator('#surround-tumblr')).to_be_checked(timeout=5000)
+            seed.wait_for_function("window.__UltraDeck.diagnostics().surroundMode===false",timeout=10000)
+            assert not surround_popup.locator('#surround').is_checked()
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites") == {'tumblr':True,'patreon':False,'x':False,'tiktok':False}
+            # Options-to-popup preference hydration, still same active seed.
+            options.evaluate("document.getElementById('surround-tiktok').click()")
+            expect(options.locator('#save-state')).to_have_text('Saved',timeout=5000)
+            expect(surround_popup.locator('#surround')).to_be_checked(timeout=5000)
+            seed.wait_for_function("window.__UltraDeck.diagnostics().surroundMode===true",timeout=10000)
+            surround_popup.reload(wait_until='domcontentloaded')
+            expect(surround_popup.locator('#status')).to_have_text(re.compile(r'^Live'),timeout=10000)
+            expect(surround_popup.locator('#surround')).to_be_checked(timeout=10000)
+            assert surround_popup.evaluate("async () => (await chrome.tabs.query({active:true,currentWindow:true}))[0].id")==seed_info["id"]
+            surround_popup.evaluate("document.getElementById('surround').click()")
+            expect(options.locator('#surround-tiktok')).not_to_be_checked(timeout=5000)
+            seed.wait_for_function("window.__UltraDeck.diagnostics().surroundMode===false",timeout=10000)
+            options.evaluate("document.getElementById('surround-tumblr').click()")
+            expect(options.locator('#save-state')).to_have_text('Saved',timeout=5000)
+            assert all(options.locator(f'#site-{sid}').is_checked() for sid in ids)
+            assert all(not options.locator(f'#surround-{sid}').is_checked() for sid in ids)
+            print('PASS actual packaged portable popup surround checkbox toggles live synthetic seed and preserves unrelated options')
+            surround_popup.close()
             peer.close()
             for sid in ids: options.locator(f'#site-{sid}').uncheck()
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
