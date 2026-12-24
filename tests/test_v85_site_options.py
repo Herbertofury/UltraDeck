@@ -1,35 +1,21 @@
 from __future__ import annotations
-import http.server,json,os,pathlib,socketserver,ssl,subprocess,tempfile,threading,time,sys
+import http.server,json,os,pathlib,socketserver,ssl,subprocess,tempfile,threading,sys
 from playwright.sync_api import sync_playwright
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 from policy_isolated_browser import ensure_isolated_browser, diagnostics as browser_diagnostics
+from loaded_extension_identity import observe_loaded_extension
 EXT=pathlib.Path(os.environ.get('ULTRADECK_EXTENSION_DIR',str(ROOT/'dist-manual/chromium-mv3'))).resolve();VERSION=os.environ.get('ULTRADECK_EXPECT_VERSION','8.5.0');HEADED=os.environ.get('ULTRADECK_HEADED','').strip().lower() in {'1','true','yes','on'}
 CERT=pathlib.Path(tempfile.mkdtemp(prefix='ud-site-options-cert-'))
 subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(CERT/'k'),'-out',str(CERT/'c'),'-days','1','-subj','/CN=ultradeck.test'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 def page_html():
     posts=''.join(f'<div data-e2e="recommend-list-item-container" data-video-id="{9000000000000000000+i}"><a href="/@tester/video/{9000000000000000000+i}">Video</a><div class="xgplayer-container" id="xgwrapper-0-{9000000000000000000+i}"><video></video></div><section class="x-SectionActionBarContainer"><button data-e2e="like-icon">Like</button></section></div>' for i in range(1,7))
-    return f'<!doctype html><html><body><main data-e2e="recommend-list">{posts}</main></body></html>'.encode()
+    return f'<!doctype html><html><head><meta charset="utf-8"></head><body><main data-e2e="recommend-list">{posts}</main></body></html>'.encode('utf-8')
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        d=page_html();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d)
+        d=page_html();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d)
     def log_message(self,*a):pass
-
-def extension_id(profile:pathlib.Path):
-    end=time.time()+10
-    while time.time()<end:
-        prefs=profile/'Default'/'Preferences'
-        if prefs.is_file():
-            try:
-                data=json.loads(prefs.read_text())
-                for k,v in data.get('extensions',{}).get('settings',{}).items():
-                    try:
-                        if pathlib.Path(v.get('path','')).resolve()==EXT.resolve(): return k
-                    except Exception:pass
-            except Exception:pass
-        time.sleep(.05)
-    raise RuntimeError('UltraDeck extension ID not found')
 
 def main():
     socketserver.ThreadingTCPServer.daemon_threads=True
@@ -39,10 +25,58 @@ def main():
     with sync_playwright() as pw:
         ctx=pw.chromium.launch_persistent_context(str(profile),executable_path=str(browser),headless=not HEADED,ignore_https_errors=True,args=args)
         try:
-            seed=ctx.new_page();seed.goto(f'https://www.tiktok.com:{port}/foryou',wait_until='domcontentloaded',timeout=30000);seed.wait_for_function(f"window.__UltraDeck?.version==='{VERSION}'",timeout=15000)
-            eid=extension_id(profile);options=ctx.new_page();options.goto(f'chrome-extension://{eid}/options.html',wait_until='domcontentloaded',timeout=20000)
+            seed=ctx.new_page()
+            with observe_loaded_extension(ctx,seed,EXT) as loaded_identity:
+                seed.goto(f'https://www.tiktok.com:{port}/foryou',wait_until='domcontentloaded',timeout=30000)
+                assert seed.evaluate('document.characterSet')=='UTF-8'
+                seed.wait_for_function(f"window.__UltraDeck?.version==='{VERSION}'",timeout=15000)
+                eid=loaded_identity()
+            options=ctx.new_page();options.goto(f'chrome-extension://{eid}/options.html',wait_until='domcontentloaded',timeout=20000)
+            identity=options.evaluate("() => ({ id: chrome.runtime.id, name: chrome.runtime.getManifest().name, version: chrome.runtime.getManifest().version })")
+            assert identity=={'id':eid,'name':'UltraDeck','version':VERSION}, identity
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
             ids=['tumblr','patreon','x','tiktok'];assert all(options.locator(f'#site-{x}').is_checked() for x in ids)
+            # Exercise the actual packaged options and popup in the same fresh
+            # extension profile, with the receiving options document left open.
+            options.evaluate("window.__udOptionsFixture = 'original'")
+            with ctx.expect_page(timeout=15000) as new_window:
+                peer_window=options.evaluate("async () => (await chrome.windows.create({url:location.href,type:'normal'})).id")
+            peer=new_window.value
+            peer.wait_for_url(f'chrome-extension://{eid}/options.html',timeout=15000)
+            peer.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.windows.getCurrent()).id")==peer_window
+            assert options.evaluate("async () => (await chrome.windows.getCurrent()).id")!=peer_window
+            assert peer.evaluate("() => chrome.runtime.id")==eid
+            peer.evaluate("window.__udOptionsFixture = 'peer'")
+            assert all(not page.locator('#surround-tumblr').is_checked() for page in (options,peer))
+            peer.locator('#surround-tumblr').check()
+            peer.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            options.wait_for_function("document.getElementById('surround-tumblr').checked",timeout=5000)
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites.tumblr") is True
+            options.locator('#surround-tumblr').uncheck()
+            options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            peer.wait_for_function("!document.getElementById('surround-tumblr').checked",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites.tumblr") is False
+            assert all(page.locator(f'#site-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            popup=ctx.new_page()
+            popup.goto(f'chrome-extension://{eid}/popup.html',wait_until='domcontentloaded',timeout=20000)
+            assert popup.evaluate("() => chrome.runtime.id")==eid
+            popup.wait_for_function("document.getElementById('status').textContent!=='Connecting' && [...document.querySelectorAll('[data-site]')].every(e=>e.checked)",timeout=5000)
+            popup.locator('#site-x').uncheck()
+            for page in (options,peer):
+                page.wait_for_function("!document.getElementById('site-x').checked",timeout=5000)
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSites')).ultradeckSites.x") is False
+            popup.locator('#site-x').check()
+            for page in (options,peer):
+                page.wait_for_function("document.getElementById('site-x').checked",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.storage.local.get('ultradeckSites')).ultradeckSites.x") is True
+            assert all(page.locator(f'#site-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            assert all(not page.locator(f'#surround-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            assert options.evaluate("window.__udOptionsFixture")=='original'
+            assert peer.evaluate("window.__udOptionsFixture")=='peer'
+            print('PASS actual packaged cross-window options and popup storage synchronization without reload')
+            popup.close()
+            peer.close()
             for sid in ids: options.locator(f'#site-{sid}').uncheck()
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
             options.reload(wait_until='domcontentloaded');options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
