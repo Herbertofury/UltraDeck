@@ -14,6 +14,8 @@ EXCLUDED = {'.git', 'bootstrap', 'bootstrap-v83', 'bootstrap-v84', 'bootstrap-v8
             '__pycache__', '.pytest_cache'}
 MANIFEST = '.ultradeck-source-manifest.json'
 MANIFEST_LIMIT = 8 * 1024 * 1024
+WINDOWS_RESERVED_NAMES = frozenset({'con', 'prn', 'aux', 'nul', 'conin$', 'conout$'}
+                                   | {prefix + digit for prefix in ('com', 'lpt') for digit in '123456789¹²³'})
 
 
 def relative_name(name):
@@ -24,6 +26,10 @@ def relative_name(name):
     if (any(part in ('', '.', '..') or part.endswith(('.', ' ')) for part in parts)
             or PurePosixPath(name).as_posix() != name):
         raise ValueError('invalid source archive path')
+    for part in parts:
+        stem = part.split('.', 1)[0].rstrip(' ').casefold()
+        if stem in WINDOWS_RESERVED_NAMES or any(char in '<>:"|?*' for char in part):
+            raise ValueError('nonportable source archive path')
     return parts
 
 
@@ -37,10 +43,18 @@ def canonical_names(names):
         raise ValueError('invalid source archive file list')
     if names != sorted(names) or len({name.casefold() for name in names}) != len(names):
         raise ValueError('source archive paths must be sorted and unique')
+    prefixes = {}
     for name in names:
         parts = relative_name(name)
         if excluded(parts) or name.casefold() == MANIFEST.casefold():
             raise ValueError('excluded source archive path')
+        for index in range(1, len(parts) + 1):
+            prefix = tuple(parts[:index])
+            key = tuple(part.casefold() for part in prefix)
+            identity = (prefix, index == len(parts))
+            if key in prefixes and prefixes[key] != identity:
+                raise ValueError('case-aliased or conflicting source archive path prefix')
+            prefixes[key] = identity
     return names
 
 

@@ -114,6 +114,9 @@ class SourceArchiveTests(unittest.TestCase):
             ['docs/file.txt/'], ['docs/space.'], ['dist/file.js'], ['SRC/file.js'],
             [MANIFEST], ['README.md', 'README.md'], ['README.md', 'readme.md'],
             ['z.txt', 'a.txt'], ['docs/file\u0000.txt'], [],
+            ['CON'], ['docs/NUL.txt'], ['docs/COM¹.log'], ['aux .txt'],
+            ['docs/file?.txt'], ['docs/a<b.txt'], ['docs/file|name'], ['quote".txt'],
+            ['Docs/a.txt', 'docs/b.txt'], ['a', 'a/b.txt'],
         ]
         for names in invalid:
             with self.subTest(names=names):
