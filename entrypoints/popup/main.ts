@@ -18,6 +18,7 @@ let savedSites: SiteSettings = { ...SITE_DEFAULTS };
 const pendingSiteEdits: Partial<SiteSettings> = {};
 const siteEditVersions: Partial<Record<SiteId, number>> = {};
 let siteSaveQueue = Promise.resolve();
+let siteRevision = 0;
 let surroundSites: SiteSettings = { ...SURROUND_DEFAULTS };
 let surroundSaveQueue = Promise.resolve();
 let surroundEditVersion = 0;
@@ -52,8 +53,11 @@ function setDeckControlsEnabled(enabled: boolean) {
   });
   $<HTMLInputElement>('surround').disabled = !enabled || !activeSite;
 }
-function renderSiteToggles() {
+function renderSiteEnablement() {
   for (const id of Object.keys(SITE_DEFAULTS) as SiteId[]) $<HTMLInputElement>(`site-${id}`).checked = sites[id];
+}
+function renderSiteToggles() {
+  renderSiteEnablement();
   $<HTMLInputElement>('surround').checked = Boolean(pendingSurroundEdit ?? (activeSite && surroundSites[activeSite]));
 }
 async function activeTab() {
@@ -66,6 +70,7 @@ async function command(type: string, value?: unknown) {
   if (!tab?.id) throw new Error('No active tab');
   const response = await browser.tabs.sendMessage(tab.id, { type, value }) as { ok:boolean; disabled?:boolean; site?:string; payload?:DeckState; error?:string };
   if (!response?.ok) throw new Error(response?.error || 'UltraDeck bridge unavailable');
+  if (activeSite && !sites[activeSite]) { renderDisabled(activeSite); return null; }
   state = response.payload || null;
   render();
   return state;
@@ -103,6 +108,13 @@ function renderDisabled(site: SiteId) {
   status.classList.remove('ok'); status.classList.add('disabled-status');
   hint.textContent = 'Enable this site above to reload the active tab with UltraDeck.';
   setDeckControlsEnabled(false);
+}
+function showSiteTransition(site: SiteId) {
+  if (sites[site]) {
+    status.textContent = 'Reloading';
+    hint.textContent = 'UltraDeck is enabling on this tab…';
+    setDeckControlsEnabled(false);
+  } else renderDisabled(site);
 }
 function fail(error: unknown) {
   status.textContent = activeSite ? 'Not connected' : 'Unsupported tab';
@@ -162,16 +174,17 @@ for (const id of Object.keys(SITE_DEFAULTS) as SiteId[]) $<HTMLInputElement>(`si
   siteSaveQueue = siteSaveQueue.then(async () => {
     try {
       await hydration;
+      const readRevision = siteRevision;
+      const current = await browser.storage.local.get(SITE_KEY);
+      if (siteRevision === readRevision) savedSites = normalizeMap(current[SITE_KEY], SITE_DEFAULTS);
       const next = { ...savedSites, [id]:checked };
+      const writeRevision = siteRevision;
       await browser.storage.local.set({ [SITE_KEY]:next });
-      savedSites = next;
+      if (siteRevision === writeRevision) savedSites = next;
       if (siteEditVersions[id] === version) delete pendingSiteEdits[id];
       sites = { ...savedSites, ...pendingSiteEdits };
       renderSiteToggles();
-      if (activeSite === id && siteEditVersions[id] === version) {
-        if (checked) { status.textContent = 'Reloading'; hint.textContent = 'UltraDeck is enabling on this tab…'; setDeckControlsEnabled(false); }
-        else renderDisabled(id);
-      }
+      if (activeSite === id && siteEditVersions[id] === version) showSiteTransition(id);
     } catch (error) {
       if (siteEditVersions[id] === version) delete pendingSiteEdits[id];
       sites = { ...savedSites, ...pendingSiteEdits };
@@ -184,13 +197,24 @@ for (const id of Object.keys(SITE_DEFAULTS) as SiteId[]) $<HTMLInputElement>(`si
 $('openOptions').addEventListener('click', () => void browser.runtime.openOptionsPage());
 bind('nav','toggleNav'); bind('extras','toggleExtras'); bind('focus','toggleFocus'); bind('sync','syncMedia'); bind('rebalance','rebalance'); bind('rescan','rescan');
 
+browser.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes[SITE_KEY]) return;
+  const before = activeSite ? sites[activeSite] : null;
+  siteRevision += 1;
+  savedSites = normalizeMap(changes[SITE_KEY].newValue, SITE_DEFAULTS);
+  sites = { ...savedSites, ...pendingSiteEdits };
+  renderSiteEnablement();
+  if (activeSite && pendingSiteEdits[activeSite] === undefined && before !== sites[activeSite]) showSiteTransition(activeSite);
+});
+
 async function hydrate() {
+  const readRevision = siteRevision;
   const [siteStored, surroundStored, tab] = await Promise.all([
     browser.storage.local.get(SITE_KEY),
     browser.storage.local.get(SURROUND_KEY),
     activeTab(),
   ]);
-  savedSites = normalizeMap(siteStored[SITE_KEY], SITE_DEFAULTS);
+  if (siteRevision === readRevision) savedSites = normalizeMap(siteStored[SITE_KEY], SITE_DEFAULTS);
   sites = { ...savedSites, ...pendingSiteEdits };
   surroundSites = normalizeMap(surroundStored[SURROUND_KEY], SURROUND_DEFAULTS);
   activeSite = siteForUrl(tab?.url);
