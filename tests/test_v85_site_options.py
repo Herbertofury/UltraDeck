@@ -1,9 +1,10 @@
 from __future__ import annotations
-import http.server,json,os,pathlib,socketserver,ssl,subprocess,tempfile,threading,time,sys
+import http.server,json,os,pathlib,socketserver,ssl,subprocess,tempfile,threading,sys
 from playwright.sync_api import sync_playwright
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 from policy_isolated_browser import ensure_isolated_browser, diagnostics as browser_diagnostics
+from loaded_extension_identity import observe_loaded_extension
 EXT=pathlib.Path(os.environ.get('ULTRADECK_EXTENSION_DIR',str(ROOT/'dist-manual/chromium-mv3'))).resolve();VERSION=os.environ.get('ULTRADECK_EXPECT_VERSION','8.5.0');HEADED=os.environ.get('ULTRADECK_HEADED','').strip().lower() in {'1','true','yes','on'}
 CERT=pathlib.Path(tempfile.mkdtemp(prefix='ud-site-options-cert-'))
 subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(CERT/'k'),'-out',str(CERT/'c'),'-days','1','-subj','/CN=ultradeck.test'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -16,21 +17,6 @@ class H(http.server.BaseHTTPRequestHandler):
         d=page_html();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d)
     def log_message(self,*a):pass
 
-def extension_id(profile:pathlib.Path):
-    end=time.time()+10
-    while time.time()<end:
-        prefs=profile/'Default'/'Preferences'
-        if prefs.is_file():
-            try:
-                data=json.loads(prefs.read_text())
-                for k,v in data.get('extensions',{}).get('settings',{}).items():
-                    try:
-                        if pathlib.Path(v.get('path','')).resolve()==EXT.resolve(): return k
-                    except Exception:pass
-            except Exception:pass
-        time.sleep(.05)
-    raise RuntimeError('UltraDeck extension ID not found')
-
 def main():
     socketserver.ThreadingTCPServer.daemon_threads=True
     srv=socketserver.ThreadingTCPServer(('127.0.0.1',0),H);tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(CERT/'c',CERT/'k');srv.socket=tls.wrap_socket(srv.socket,server_side=True);threading.Thread(target=srv.serve_forever,daemon=True).start();port=srv.server_address[1]
@@ -39,8 +25,14 @@ def main():
     with sync_playwright() as pw:
         ctx=pw.chromium.launch_persistent_context(str(profile),executable_path=str(browser),headless=not HEADED,ignore_https_errors=True,args=args)
         try:
-            seed=ctx.new_page();seed.goto(f'https://www.tiktok.com:{port}/foryou',wait_until='domcontentloaded',timeout=30000);seed.wait_for_function(f"window.__UltraDeck?.version==='{VERSION}'",timeout=15000)
-            eid=extension_id(profile);options=ctx.new_page();options.goto(f'chrome-extension://{eid}/options.html',wait_until='domcontentloaded',timeout=20000)
+            seed=ctx.new_page()
+            with observe_loaded_extension(ctx,seed,EXT) as loaded_identity:
+                seed.goto(f'https://www.tiktok.com:{port}/foryou',wait_until='domcontentloaded',timeout=30000)
+                seed.wait_for_function(f"window.__UltraDeck?.version==='{VERSION}'",timeout=15000)
+                eid=loaded_identity()
+            options=ctx.new_page();options.goto(f'chrome-extension://{eid}/options.html',wait_until='domcontentloaded',timeout=20000)
+            identity=options.evaluate("() => ({ id: chrome.runtime.id, name: chrome.runtime.getManifest().name, version: chrome.runtime.getManifest().version })")
+            assert identity=={'id':eid,'name':'UltraDeck','version':VERSION}, identity
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
             ids=['tumblr','patreon','x','tiktok'];assert all(options.locator(f'#site-{x}').is_checked() for x in ids)
             for sid in ids: options.locator(f'#site-{sid}').uncheck()
