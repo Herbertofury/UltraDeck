@@ -54,6 +54,8 @@ python3 scripts/build_portable.py
 python3 scripts/package_release.py
 ```
 
+Release packaging requires the reviewed Markdown and JSON verification documents for the exact package version to exist before it runs the portable build. It also checks required build outputs before replacing a previous version package. Missing inputs stop packaging without replacing that package; do not substitute or fabricate verification evidence.
+
 ## Install
 
 See `docs/INSTALL-OPTIONS.md`. The v8.5 release contains unified Chromium and Firefox packages plus standalone Tumblr, Patreon, X, and TikTok userscripts.
