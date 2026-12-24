@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -89,8 +90,9 @@ class SourceArchiveTests(unittest.TestCase):
             self.assertFalse((repack / '.git').exists())
             self.write(repack, '.env', b'EXTRACTED LOCAL SYNTHETIC SENTINEL')
             self.write(repack, 'docs/other.txt', b'EXTRACTED LOCAL SYNTHETIC SENTINEL')
-            self.assertEqual(source_names(repack), names)
-            second_files = self.archive_files(self.archive(repack, source_names(repack)))
+            with patch('source_archive.git_version', side_effect=AssertionError('no-Git repack must not invoke Git')):
+                self.assertEqual(source_names(repack), names)
+                second_files = self.archive_files(self.archive(repack, source_names(repack)))
             self.assertEqual(second_files, {**eligible, MANIFEST: manifest_bytes})
 
     def test_missing_tracked_file_refuses_without_manifest_fallback(self):
@@ -152,6 +154,35 @@ class SourceArchiveTests(unittest.TestCase):
         self.git(self.root, 'add', '--', 'link.txt')
         with self.assertRaisesRegex(ValueError, 'regular tracked files'):
             source_names(self.root)
+
+
+    def test_tracked_index_monitor_is_never_executed_or_reconfigured(self):
+        eligible = self.tracked_fixture()
+        script = self.write(self.root, 'synthetic-monitor.py',
+                            b"from pathlib import Path\nPath(__file__).with_suffix('.called').write_text('called')\nraise SystemExit(1)\n")
+        marker = script.with_suffix('.called')
+        command = shlex.quote(Path(sys.executable).as_posix()) + ' ' + shlex.quote(script.as_posix())
+        self.git(self.root, 'config', 'core.fsmonitor', command)
+        self.git(self.root, 'update-index', '--fsmonitor')
+        marker.unlink(missing_ok=True)
+        # Control exact cached-list invocation on our harmless disposable hook.
+        self.git(self.root, 'ls-files', '--cached', '--stage', '-z')
+        self.assertTrue(marker.is_file(), 'synthetic index monitor control did not execute')
+        marker.unlink()
+        self.assertEqual(source_names(self.root), sorted(eligible))
+        self.assertFalse(marker.exists(), 'archive selection executed a monitor')
+        self.assertEqual(self.git(self.root, 'config', '--get', 'core.fsmonitor').decode().strip(),
+                         command)
+
+    def test_legacy_or_unknown_git_refuses_before_checkout_commands(self):
+        self.tracked_fixture()
+        for version in ('git version 2.35.1', 'git version 2.26.0',
+                        'git version 2.35.2-rc0', 'unknown version'):
+            with (self.subTest(version=version), patch('source_archive.git_version', return_value=version),
+                  patch('source_archive._git') as checkout):
+                with self.assertRaisesRegex(ValueError, 'Git 2.35.2 or newer'):
+                    source_names(self.root)
+                checkout.assert_not_called()
 
 
 if __name__ == '__main__':

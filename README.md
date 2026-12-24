@@ -56,7 +56,7 @@ python3 scripts/package_release.py
 
 Release packaging requires the reviewed Markdown and JSON verification documents for the exact package version to exist before it runs the portable build. It also checks required build outputs before replacing a previous version package. Missing inputs stop packaging without replacing that package; do not substitute or fabricate verification evidence.
 
-Source archives contain the eligible regular files selected by the checkout's Git index (same historical generated-directory exclusions), not a recursive working-directory scan. New source archives include an explicit `.ultradeck-source-manifest.json` list so an extracted archive can be repackaged without Git, using only those listed regular files. Treat this list as trusted archive provenance, not proof of publisher authenticity; never add local credentials or other unrelated content. Standalone portable builds do not require the manifest or Git. Previously published archives are unchanged.
+Source archives contain the eligible regular files selected by the checkout's Git index (Git 2.35.2 or newer, with the local fsmonitor and untracked cache disabled for selection) (same historical generated-directory exclusions), not a recursive working-directory scan. New source archives include an explicit `.ultradeck-source-manifest.json` list so an extracted archive can be repackaged without Git, using only those listed regular files. Treat this list as trusted archive provenance, not proof of publisher authenticity; never add local credentials or other unrelated content. Standalone portable builds do not require the manifest or Git, and explicit no-Git repack does not invoke Git. Previously published archives are unchanged.
 
 ## Install
 

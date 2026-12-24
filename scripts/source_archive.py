@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import subprocess
 import zipfile
@@ -84,7 +85,7 @@ def read_regular(root, name, *, limit=None):
     return before.st_mode, data
 
 
-def _git(root, *args):
+def git_environment():
     # Ignore ambient Git repository/index overrides; the explicit project root
     # and its own index determine selection. These read-only commands do not
     # run status, refresh the index, fetch, or inspect untracked files.
@@ -94,12 +95,38 @@ def _git(root, *args):
     env = {key: value for key, value in os.environ.items()
            if key not in local and not key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
     env['GIT_TERMINAL_PROMPT'] = '0'
-    return subprocess.run(['git', '--no-optional-locks', '-C', str(root), *args],
+    return env
+
+
+def git_version():
+    return subprocess.run(['git', '--version'], check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                          timeout=30, env=git_environment()).stdout.decode('utf-8').strip()
+
+
+def require_safe_git():
+    # Git <=2.35.1 treated even "false" as a monitor hook pathname.
+    # https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsmonitor
+    parsed = re.fullmatch(r'git version (\d+)\.(\d+)\.(\d+)([.\s-].*)?', git_version())
+    if not parsed:
+        raise ValueError('source archive requires Git 2.35.2 or newer')
+    version = tuple(int(parsed.group(i)) for i in range(1, 4))
+    if (version < (2, 35, 2)
+            or (version == (2, 35, 2) and re.search(r'[.-]rc\d', parsed.group(4) or '', re.I))):
+        raise ValueError('source archive requires Git 2.35.2 or newer')
+
+
+def _git(root, *args):
+    # Index loading can refresh a stored fsmonitor extension even for
+    # ls-files. Disable it before any local checkout command.
+    return subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false',
+                           '-c', 'core.untrackedCache=false', '-C', str(root), *args],
                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          stdin=subprocess.DEVNULL, timeout=30, env=env).stdout
+                          stdin=subprocess.DEVNULL, timeout=30, env=git_environment()).stdout
 
 
 def git_names(root):
+    require_safe_git()
     actual = Path(_git(root, 'rev-parse', '--show-toplevel').decode('utf-8').strip()).resolve()
     if actual != root.resolve():
         raise ValueError('source archive requires the exact checkout root')
