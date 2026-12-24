@@ -36,6 +36,47 @@ def main():
             assert identity=={'id':eid,'name':'UltraDeck','version':VERSION}, identity
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
             ids=['tumblr','patreon','x','tiktok'];assert all(options.locator(f'#site-{x}').is_checked() for x in ids)
+            # Exercise the actual packaged options and popup in the same fresh
+            # extension profile, with the receiving options document left open.
+            options.evaluate("window.__udOptionsFixture = 'original'")
+            with ctx.expect_page(timeout=15000) as new_window:
+                peer_window=options.evaluate("async () => (await chrome.windows.create({url:location.href,type:'normal'})).id")
+            peer=new_window.value
+            peer.wait_for_url(f'chrome-extension://{eid}/options.html',timeout=15000)
+            peer.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.windows.getCurrent()).id")==peer_window
+            assert options.evaluate("async () => (await chrome.windows.getCurrent()).id")!=peer_window
+            assert peer.evaluate("() => chrome.runtime.id")==eid
+            peer.evaluate("window.__udOptionsFixture = 'peer'")
+            assert all(not page.locator('#surround-tumblr').is_checked() for page in (options,peer))
+            peer.locator('#surround-tumblr').check()
+            peer.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            options.wait_for_function("document.getElementById('surround-tumblr').checked",timeout=5000)
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites.tumblr") is True
+            options.locator('#surround-tumblr').uncheck()
+            options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
+            peer.wait_for_function("!document.getElementById('surround-tumblr').checked",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.storage.local.get('ultradeckSurroundSites')).ultradeckSurroundSites.tumblr") is False
+            assert all(page.locator(f'#site-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            popup=ctx.new_page()
+            popup.goto(f'chrome-extension://{eid}/popup.html',wait_until='domcontentloaded',timeout=20000)
+            assert popup.evaluate("() => chrome.runtime.id")==eid
+            popup.wait_for_function("document.getElementById('status').textContent!=='Connecting' && [...document.querySelectorAll('[data-site]')].every(e=>e.checked)",timeout=5000)
+            popup.locator('#site-x').uncheck()
+            for page in (options,peer):
+                page.wait_for_function("!document.getElementById('site-x').checked",timeout=5000)
+            assert options.evaluate("async () => (await chrome.storage.local.get('ultradeckSites')).ultradeckSites.x") is False
+            popup.locator('#site-x').check()
+            for page in (options,peer):
+                page.wait_for_function("document.getElementById('site-x').checked",timeout=5000)
+            assert peer.evaluate("async () => (await chrome.storage.local.get('ultradeckSites')).ultradeckSites.x") is True
+            assert all(page.locator(f'#site-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            assert all(not page.locator(f'#surround-{sid}').is_checked() for page in (options,peer) for sid in ids)
+            assert options.evaluate("window.__udOptionsFixture")=='original'
+            assert peer.evaluate("window.__udOptionsFixture")=='peer'
+            print('PASS actual packaged cross-window options and popup storage synchronization without reload')
+            popup.close()
+            peer.close()
             for sid in ids: options.locator(f'#site-{sid}').uncheck()
             options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
             options.reload(wait_until='domcontentloaded');options.wait_for_function("document.getElementById('save-state').textContent==='Saved'",timeout=5000)
